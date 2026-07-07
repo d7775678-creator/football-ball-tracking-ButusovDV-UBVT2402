@@ -1,0 +1,141 @@
+# visualization.py
+# Модуль визуализации
+
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
+
+
+class BallVisualizer:
+    """Визуализация положения мяча на поле"""
+
+    def __init__(self, field_width=105, field_height=68):
+        """
+        Инициализация визуализатора
+
+        Args:
+            field_width: ширина поля в метрах
+            field_height: высота поля в метрах
+        """
+        self.field_width = field_width
+        self.field_height = field_height
+
+        # Создаем схематическое поле
+        self.field_img = self._create_field()
+        self.trajectory_points = []
+
+    def _create_field(self):
+        """Создание схематического изображения футбольного поля"""
+        # Масштабируем для отображения
+        w = int(self.field_width * 5)
+        h = int(self.field_height * 5)
+
+        img = np.ones((h, w, 3), dtype=np.uint8) * 34  # Зеленый фон
+        img[:, :, 1] = 139
+        img[:, :, 2] = 34
+
+        # Границы поля
+        cv2.rectangle(img, (10, 10), (w-10, h-10), (255, 255, 255), 2)
+
+        # Центральная линия
+        cv2.line(img, (w//2, 10), (w//2, h-10), (255, 255, 255), 2)
+
+        # Центральный круг
+        cv2.circle(img, (w//2, h//2), 50, (255, 255, 255), 2)
+
+        # Штрафные площади
+        cv2.rectangle(img, (10, h//2 - 100), (80, h//2 + 100), (255, 255, 255), 2)
+        cv2.rectangle(img, (w-80, h//2 - 100), (w-10, h//2 + 100), (255, 255, 255), 2)
+
+        # Ворота
+        cv2.rectangle(img, (10, h//2 - 30), (20, h//2 + 30), (255, 255, 255), 2)
+        cv2.rectangle(img, (w-20, h//2 - 30), (w-10, h//2 + 30), (255, 255, 255), 2)
+
+        self._field_w = w
+        self._field_h = h
+
+        return img
+
+    def add_trajectory_point(self, x, y):
+        """
+        Добавление точки траектории в полевых координатах
+
+        Args:
+            x: координата по оси X (метры)
+            y: координата по оси Y (метры)
+        """
+        self.trajectory_points.append((x, y))
+
+    def get_field_coords(self, x_meters, y_meters):
+        """Преобразование полевых координат в пиксели для отображения"""
+        px = int((x_meters / self.field_width) * (self._field_w - 20) + 10)
+        py = int((y_meters / self.field_height) * (self._field_h - 20) + 10)
+        return px, py
+
+    def render_frame(self, current_position=None, show_trajectory=True,
+                     show_heatmap=False, trail_length=100):
+        """
+        Отрисовка текущего состояния
+
+        Args:
+            current_position: текущая позиция мяча (x, y) в метрах
+            show_trajectory: показывать ли траекторию
+            show_heatmap: показывать ли тепловую карту
+            trail_length: длина следа траектории
+
+        Returns:
+            изображение с визуализацией
+        """
+        img = self.field_img.copy()
+
+        # Рисуем траекторию
+        if show_trajectory and len(self.trajectory_points) > 1:
+            points = self.trajectory_points[-trail_length:]
+
+            for i in range(len(points) - 1):
+                p1 = self.get_field_coords(points[i][0], points[i][1])
+                p2 = self.get_field_coords(points[i+1][0], points[i+1][1])
+
+                # Градиент цвета от старого к новому
+                alpha = i / len(points)
+                color = (int(255 * alpha), int(50 * (1-alpha)), int(50 * (1-alpha)))
+                cv2.line(img, p1, p2, color, 3)
+
+        # Отображаем текущую позицию мяча
+        if current_position:
+            px, py = self.get_field_coords(current_position[0], current_position[1])
+            cv2.circle(img, (px, py), 12, (0, 255, 255), -1)
+            cv2.circle(img, (px, py), 12, (0, 0, 0), 2)
+
+        return img
+
+    def reset_trajectory(self):
+        """Сброс траектории"""
+        self.trajectory_points = []
+
+    def draw_on_frame(self, frame, bbox, track_point=None):
+        """
+        Нанесение информации на исходный кадр
+
+        Args:
+            frame: исходное изображение
+            bbox: [x1, y1, x2, y2] обнаруженного мяча
+            track_point: точка трека (x, y)
+
+        Returns:
+            изображение с разметкой
+        """
+        img = frame.copy()
+
+        if bbox:
+            x1, y1, x2, y2 = bbox
+            cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            cv2.putText(img, 'Ball', (x1, y1-10),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+        if track_point:
+            cv2.circle(img, (int(track_point[0]), int(track_point[1])),
+                      5, (0, 255, 255), -1)
+
+        return img

@@ -1,0 +1,78 @@
+# detection.py
+# Модуль обнаружения мяча с помощью YOLOv8
+
+import cv2
+import numpy as np
+from ultralytics import YOLO
+
+
+class BallDetector:
+    """Детектор мяча на основе YOLOv8"""
+
+    def __init__(self, model_path='yolov8n.pt', confidence=0.25, iou=0.45):
+        """
+        Инициализация детектора
+
+        Args:
+            model_path: путь к весам модели YOLO
+            confidence: порог уверенности
+            iou: порог IoU для NMS
+        """
+        self.model = YOLO(model_path)
+        self.confidence = confidence
+        self.iou = iou
+
+        # Класс "спортивный мяч" в COCO имеет индекс 32
+        self.ball_class_id = 32
+
+    def detect(self, frame):
+        """
+        Обнаружение мяча на кадре
+
+        Args:
+            frame: изображение (numpy array)
+
+        Returns:
+            bbox: [x1, y1, x2, y2] или None, если мяч не найден
+            confidence: уверенность детекции
+        """
+        results = self.model(frame, conf=self.confidence, iou=self.iou)
+
+        for r in results:
+            boxes = r.boxes
+            if boxes is None:
+                continue
+
+            for box in boxes:
+                cls_id = int(box.cls[0])
+                if cls_id == self.ball_class_id:
+                    x1, y1, x2, y2 = box.xyxy[0].tolist()
+                    conf = float(box.conf[0])
+                    # Приводим к целым числам
+                    bbox = [int(x1), int(y1), int(x2), int(y2)]
+                    return bbox, conf
+
+        return None, 0.0
+
+    def detect_robust(self, frame, max_attempts=3):
+        """
+        Робастное обнаружение с несколькими попытками (разные пороги)
+
+        Args:
+            frame: изображение
+            max_attempts: число попыток с понижением порога
+
+        Returns:
+            bbox, confidence или (None, 0.0)
+        """
+        thresholds = [self.confidence, self.confidence * 0.7, self.confidence * 0.4]
+
+        for thresh in thresholds[:max_attempts]:
+            original_conf = self.confidence
+            self.confidence = thresh
+            bbox, conf = self.detect(frame)
+            self.confidence = original_conf
+            if bbox is not None:
+                return bbox, conf
+
+        return None, 0.0

@@ -1,0 +1,189 @@
+# tracking.py
+# Модуль трекинга мяча с помощью фильтра Калмана
+
+import numpy as np
+from scipy.linalg import block_diag
+
+
+class KalmanFilter:
+    """
+    Фильтр Калмана для отслеживания мяча.
+    Состояние: [x, y, vx, vy] - положение и скорость
+    """
+
+    def __init__(self, dt=1.0, process_noise=1e-4, measurement_noise=1e-1):
+        """
+        Инициализация фильтра Калмана
+
+        Args:
+            dt: временной шаг
+            process_noise: дисперсия шума процесса
+            measurement_noise: дисперсия шума измерения
+        """
+        self.dt = dt
+
+        # Матрица перехода состояния (F)
+        self.F = np.array([
+            [1, 0, dt, 0],
+            [0, 1, 0, dt],
+            [0, 0, 1, 0],
+            [0, 0, 0, 1]
+        ])
+
+        # Матрица измерения (H) - измеряем только положение
+        self.H = np.array([
+            [1, 0, 0, 0],
+            [0, 1, 0, 0]
+        ])
+
+        # Матрица шума процесса (Q)
+        q = process_noise
+        self.Q = np.array([
+            [q, 0, 0, 0],
+            [0, q, 0, 0],
+            [0, 0, q, 0],
+            [0, 0, 0, q]
+        ])
+
+        # Матрица шума измерения (R)
+        r = measurement_noise
+        self.R = np.array([
+            [r, 0],
+            [0, r]
+        ])
+
+        # Ковариационная матрица ошибки (P)
+        self.P = np.eye(4) * 100.0
+
+        # Состояние (x)
+        self.x = np.zeros((4, 1))
+
+        self.initialized = False
+
+    def initialize(self, x, y):
+        """Инициализация состояния по первой детекции"""
+        self.x = np.array([[x], [y], [0], [0]])
+        self.P = np.eye(4) * 100.0
+        self.initialized = True
+
+    def predict(self):
+        """Шаг предсказания"""
+        if not self.initialized:
+            return None
+
+        self.x = self.F @ self.x
+        self.P = self.F @ self.P @ self.F.T + self.Q
+
+        return self.get_state()
+
+    def update(self, z):
+        """
+        Шаг обновления по измерению
+
+        Args:
+            z: измерение [x, y]
+        """
+        if not self.initialized:
+            return
+
+        z = np.array(z).reshape(2, 1)
+
+        # Инновация
+        y = z - self.H @ self.x
+        S = self.H @ self.P @ self.H.T + self.R
+
+        # Коэффициент Калмана
+        K = self.P @ self.H.T @ np.linalg.inv(S)
+
+        # Обновление состояния
+        self.x = self.x + K @ y
+        self.P = (np.eye(4) - K @ self.H) @ self.P
+
+        return self.get_state()
+
+    def get_state(self):
+        """Возвращает текущее состояние [x, y]"""
+        return float(self.x[0][0]), float(self.x[1][0])
+
+    def get_velocity(self):
+        """Возвращает скорость [vx, vy]"""
+        return float(self.x[2][0]), float(self.x[3][0])
+
+
+class BallTracker:
+    """Трекер мяча с использованием фильтра Калмана"""
+
+    def __init__(self, max_lost_frames=10):
+        """
+        Инициализация трекера
+
+        Args:
+            max_lost_frames: максимальное число кадров, которые можно потерять
+        """
+        self.kalman = KalmanFilter()
+        self.max_lost_frames = max_lost_frames
+        self.lost_frames = 0
+        self.trajectory = []  # История позиций [x, y]
+        self.confidence_history = []  # История уверенности
+        self.is_tracking = False
+
+    def update(self, bbox=None, confidence=0.0):
+        """
+        Обновление трекера
+
+        Args:
+            bbox: [x1, y1, x2, y2] или None
+            confidence: уверенность детекции
+
+        Returns:
+            (x, y) - текущее положение мяча или None
+        """
+        if bbox is not None:
+            # Центр мяча
+            x = (bbox[0] + bbox[2]) // 2
+            y = (bbox[1] + bbox[3]) // 2
+
+            if not self.kalman.initialized:
+                self.kalman.initialize(x, y)
+                self.is_tracking = True
+                self.lost_frames = 0
+            else:
+                # Предсказание
+                self.kalman.predict()
+                # Обновление по измерению
+                self.kalman.update([x, y])
+                self.lost_frames = 0
+
+            # Сохраняем историю
+            pos = self.kalman.get_state()
+            self.trajectory.append(pos)
+            self.confidence_history.append(confidence)
+            return pos
+
+        else:
+            # Если мяч не найден - только предсказание
+            self.lost_frames += 1
+
+            if self.kalman.initialized and self.lost_frames <= self.max_lost_frames:
+                pos = self.kalman.predict()
+                if pos:
+                    self.trajectory.append(pos)
+                    self.confidence_history.append(0.0)
+                    return pos
+            else:
+                self.is_tracking = False
+                return None
+
+    def get_predicted_position(self):
+        """Получить предсказанную позицию без обновления"""
+        if self.kalman.initialized:
+            return self.kalman.get_state()
+        return None
+
+    def reset(self):
+        """Сброс трекера"""
+        self.kalman = KalmanFilter()
+        self.lost_frames = 0
+        self.is_tracking = False
+        self.trajectory = []
+        self.confidence_history = []

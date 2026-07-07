@@ -1,0 +1,130 @@
+# utils.py
+# Вспомогательные функции
+
+import cv2
+import numpy as np
+import json
+import os
+
+
+def load_video(video_path):
+    """
+    Загрузка видео
+
+    Args:
+        video_path: путь к видеофайлу
+
+    Returns:
+        cv2.VideoCapture объект
+    """
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise ValueError(f"Не удалось открыть видео: {video_path}")
+    return cap
+
+
+def save_trajectory(trajectory, output_path):
+    """
+    Сохранение траектории в JSON
+
+    Args:
+        trajectory: список точек (x, y)
+        output_path: путь для сохранения
+    """
+    data = {
+        'trajectory': trajectory,
+        'num_points': len(trajectory)
+    }
+    with open(output_path, 'w') as f:
+        json.dump(data, f, indent=2)
+
+
+def load_trajectory(input_path):
+    """Загрузка траектории из JSON"""
+    with open(input_path, 'r') as f:
+        data = json.load(f)
+    return data['trajectory']
+
+
+def compensate_camera_motion(prev_frame, curr_frame):
+    """
+    Компенсация движения камеры методом оптического потока
+
+    Args:
+        prev_frame: предыдущий кадр
+        curr_frame: текущий кадр
+
+    Returns:
+        (dx, dy) - смещение камеры
+    """
+    # Преобразуем в оттенки серого
+    prev_gray = cv2.cvtColor(prev_frame, cv2.COLOR_BGR2GRAY)
+    curr_gray = cv2.cvtColor(curr_frame, cv2.COLOR_BGR2GRAY)
+
+    # Находим особые точки (углы)
+    features = cv2.goodFeaturesToTrack(prev_gray, maxCorners=100,
+                                       qualityLevel=0.3, minDistance=7)
+
+    if features is None:
+        return 0, 0
+
+    # Вычисляем оптический поток
+    lk_params = dict(winSize=(15, 15), maxLevel=3,
+                     criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 10, 0.03))
+
+    next_pts, status, _ = cv2.calcOpticalFlowPyrLK(prev_gray, curr_gray,
+                                                    features, None, **lk_params)
+
+    # Выбираем только успешные точки
+    good_prev = features[status == 1]
+    good_next = next_pts[status == 1]
+
+    if len(good_prev) < 5:
+        return 0, 0
+
+    # Вычисляем медианное смещение
+    dx = np.median(good_next[:, 0] - good_prev[:, 0])
+    dy = np.median(good_next[:, 1] - good_prev[:, 1])
+
+    return int(dx), int(dy)
+
+
+def estimate_homography(frame, field_points):
+    """
+    Оценка гомографии для преобразования координат
+
+    Args:
+        frame: текущий кадр
+        field_points: точки на поле [[x_pixel, y_pixel, x_field, y_field], ...]
+
+    Returns:
+        матрица гомографии (3x3) или None
+    """
+    if len(field_points) < 4:
+        return None
+
+    src_points = np.array([[p[0], p[1]] for p in field_points], dtype=np.float32)
+    dst_points = np.array([[p[2], p[3]] for p in field_points], dtype=np.float32)
+
+    H, _ = cv2.findHomography(src_points, dst_points)
+    return H
+
+
+def pixel_to_field(pixel_x, pixel_y, H):
+    """
+    Преобразование пиксельных координат в полевые
+
+    Args:
+        pixel_x, pixel_y: координаты в пикселях
+        H: матрица гомографии
+
+    Returns:
+        (field_x, field_y) - координаты на поле
+    """
+    if H is None:
+        return None, None
+
+    point = np.array([[[pixel_x, pixel_y]]], dtype=np.float32)
+    transformed = cv2.perspectiveTransform(point, H)
+
+    return float(transformed[0][0][0]), float(transformed[0][0][1])
